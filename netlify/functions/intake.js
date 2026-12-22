@@ -291,25 +291,38 @@ async function handleBuyBox(data){
 // var, falling back to the new-lead webhook so a request is never silently lost). THIS POST IS THE
 // SUPPRESSION LIST: the mailing address posted here is what gets filtered out of the next drop.
 // Never throws (a Discord hiccup must not fail the opt-out).
+// Neutralize untrusted form text before it enters a Discord embed: coerce to string, strip control
+// chars + newlines, escape Discord markdown (and @ to kill mentions), hard-cap length.
+function cleanField(v, max){
+  const s = String(v == null ? '' : v)
+    .replace(/[\u0000-\u001F\u007F]+/g, ' ')
+    .replace(/([\\*_~`|>\[\]()@])/g, '\\$1')
+    .trim()
+    .slice(0, max || 256);
+  return s || '—';
+}
+// Returns TRUE only if the opt-out record was actually stored (Discord accepted the post), so the
+// caller can FAIL CLOSED — we never tell someone they are removed when we hold no record.
 async function notifyOptout(o){
   const url = process.env.DISCORD_WEBHOOK_MAIL_OPTOUT || process.env.DISCORD_WEBHOOK_NEW_LEAD;
-  if (!url) return;
+  if (!url) return false;
   const embed = {
     title: '🚫 Mail opt-out — suppress before next drop',
     color: 0xE85D5D,
     fields: [
-      { name: 'Name',   value: o.name  || '—', inline: true },
-      { name: 'Email',  value: o.email || '—', inline: true },
-      { name: 'Source', value: o.source|| '—', inline: true },
-      { name: 'Mailing address to suppress', value: o.addrStr || '—' }
+      { name: 'Name',   value: cleanField(o.name, 120),  inline: true },
+      { name: 'Email',  value: cleanField(o.email, 120), inline: true },
+      { name: 'Source', value: cleanField(o.source, 40), inline: true },
+      { name: 'Mailing address to suppress', value: cleanField(o.addrStr, 300) }
     ],
     timestamp: new Date().toISOString(),
     footer: { text: 'Take Notes Capital — Mail Suppression' }
   };
   try {
-    await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'TNC Mail Opt-Out', embeds: [embed] }) });
-  } catch (e) {}
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'TNC Mail Opt-Out', allowed_mentions: { parse: [] }, embeds: [embed] }) });
+    return res.ok || res.status === 204;
+  } catch (e) { return false; }
 }
 
 // Physical-mail opt-out. Email is NOT required: mail suppression matches on the mailing ADDRESS,
@@ -331,11 +344,18 @@ async function handleMailOptout(data){
     return { ok: true, status: 200, json: async () => ({ contact: { id: null } }), text: async () => '' };
   }
 
-  await notifyOptout({ name, addrStr, email, source: data.source || data._src || 'postcard' });
+  // Store the durable record first. FAIL CLOSED if it did not store, so the page shows its email
+  // fallback rather than a false "you are removed". Source is set server-side, not from the body.
+  const recorded = await notifyOptout({ name, addrStr, email, source: 'postcard' });
+  if (!recorded) {
+    return { ok: false, status: 502, json: async () => ({}), text: async () => 'opt-out not recorded' };
+  }
 
   if (EMAIL_RE.test(email)) {
-    const payload = { email, locationId: GHL_LOCATION_ID }; // tag-only upsert, no field writes
-    try { await submit(payload, ['mail-optout', 'source-postcard-optout'], data); } catch (e) {}
+    // tag-only upsert, no field writes. Pass {} (not the raw request) so a crafted body can never
+    // smuggle sms_consent/phone through submit() and forge consent on a contact matched by email.
+    const payload = { email, locationId: GHL_LOCATION_ID };
+    try { await submit(payload, ['mail-optout', 'source-postcard-optout'], {}); } catch (e) {}
   }
   return { ok: true, status: 200, json: async () => ({ contact: { id: null } }), text: async () => '' };
 }
