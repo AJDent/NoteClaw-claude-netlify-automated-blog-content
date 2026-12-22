@@ -1,3 +1,6 @@
 /deal-breakdown-atlanta-156-percent.html /deal-breakdown-georgia-note-modification-cashflow.html 301
 /deal-breakdown-foreclosure-reo-144-return.html /deal-breakdown-georgia-foreclosure-reo-flip.html 301
 /deal-breakdown-dpo-127-percent-return.html /deal-breakdown-georgia-discounted-payoff.html 301
+
+# Postcard opt-out (printed on cards as takenotescapital.com/optout) -> serve the capture page, keep the clean URL
+/optout /optout.html 200

@@ -287,6 +287,59 @@ async function handleBuyBox(data){
   return submit(payload, ['source-buybox', 'buybox-submission', 'note-buyer'], data);
 }
 
+// Durable record of a physical-mail opt-out -> a dedicated Discord channel (its own webhook env
+// var, falling back to the new-lead webhook so a request is never silently lost). THIS POST IS THE
+// SUPPRESSION LIST: the mailing address posted here is what gets filtered out of the next drop.
+// Never throws (a Discord hiccup must not fail the opt-out).
+async function notifyOptout(o){
+  const url = process.env.DISCORD_WEBHOOK_MAIL_OPTOUT || process.env.DISCORD_WEBHOOK_NEW_LEAD;
+  if (!url) return;
+  const embed = {
+    title: '🚫 Mail opt-out — suppress before next drop',
+    color: 0xE85D5D,
+    fields: [
+      { name: 'Name',   value: o.name  || '—', inline: true },
+      { name: 'Email',  value: o.email || '—', inline: true },
+      { name: 'Source', value: o.source|| '—', inline: true },
+      { name: 'Mailing address to suppress', value: o.addrStr || '—' }
+    ],
+    timestamp: new Date().toISOString(),
+    footer: { text: 'Take Notes Capital — Mail Suppression' }
+  };
+  try {
+    await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'TNC Mail Opt-Out', embeds: [embed] }) });
+  } catch (e) {}
+}
+
+// Physical-mail opt-out. Email is NOT required: mail suppression matches on the mailing ADDRESS,
+// and most postcard recipients are not GHL contacts. The Discord post above is the durable record
+// we suppress against; GHL gets only a 'mail-optout' tag, and only when a real email is present
+// (GHL keys contacts by email). We deliberately send NO custom fields on that upsert, so an
+// existing contact's data is never overwritten just because they asked to stop physical mail.
+async function handleMailOptout(data){
+  const name   = (data.full_name || [data.first_name, data.last_name].filter(Boolean).join(' ')).trim();
+  const street = String(data.street||'').trim();
+  const city   = String(data.city||'').trim();
+  const state  = String(data.state||'').trim();
+  const zip    = String(data.zip||'').trim();
+  const email  = String(data.email||'').trim().toLowerCase();
+  const addrStr = [street, [city, state].filter(Boolean).join(', '), zip].filter(Boolean).join(' · ');
+
+  // Ignore empty/junk submits (no address and no email) with a silent 200.
+  if (!street && !zip && !EMAIL_RE.test(email)) {
+    return { ok: true, status: 200, json: async () => ({ contact: { id: null } }), text: async () => '' };
+  }
+
+  await notifyOptout({ name, addrStr, email, source: data.source || data._src || 'postcard' });
+
+  if (EMAIL_RE.test(email)) {
+    const payload = { email, locationId: GHL_LOCATION_ID }; // tag-only upsert, no field writes
+    try { await submit(payload, ['mail-optout', 'source-postcard-optout'], data); } catch (e) {}
+  }
+  return { ok: true, status: 200, json: async () => ({ contact: { id: null } }), text: async () => '' };
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') return { statusCode: 405, body: JSON.stringify({ error: 'Method not allowed' }) };
   let data;
@@ -303,7 +356,7 @@ exports.handler = async (event) => {
 
   // Email required + valid for every form except blog (which handles its own comment/opt-in split).
   const email = (data.email || '').trim().toLowerCase();
-  if (data._form !== 'blog') {
+  if (data._form !== 'blog' && data._form !== 'mailOptout') {
     if (!EMAIL_RE.test(email)) return { statusCode: 400, body: JSON.stringify({ error: 'A valid email is required.' }) };
     data.email = email;
   }
@@ -317,6 +370,7 @@ exports.handler = async (event) => {
       case 'calculator':  resp = await handleCalculator(data);break;
       case 'newsletter':  resp = await handleNewsletter(data);break;
       case 'pitch-video': resp = await handleVideo(data);     break;
+      case 'mailOptout':  resp = await handleMailOptout(data);break;
       default:            resp = await handleIntake(data);
     }
     if (resp.ok) {

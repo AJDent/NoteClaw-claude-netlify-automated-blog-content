@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stop Receiving Our Mailings | Take Notes Capital</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="description" content="Remove your address from Take Notes Capital mailings.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --navy:#0A0E1A; --panel:#111a30; --line:#243150;
+    --text:#e8eef7; --muted:#9fb0cc; --blue:#5ba4e6; --green:#4ecb71; --red:#e85d5d;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--navy); color:var(--text);
+    font-family:'Inter',system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+    line-height:1.55; -webkit-font-smoothing:antialiased;
+    display:flex; flex-direction:column; min-height:100vh;
+  }
+  .wrap{width:100%; max-width:620px; margin:0 auto; padding:40px 22px 60px; flex:1}
+  .brand{font-weight:700; letter-spacing:.3px; font-size:15px; color:var(--blue); margin-bottom:34px}
+  h1{font-size:30px; line-height:1.2; margin:0 0 14px; font-weight:700}
+  .lede{color:var(--muted); font-size:17px; margin:0 0 30px}
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:26px 22px}
+  label{display:block; font-size:13px; font-weight:600; color:var(--muted); margin:0 0 6px}
+  .field{margin-bottom:16px}
+  .row{display:flex; gap:12px}
+  .row .field{flex:1}
+  input{
+    width:100%; padding:12px 13px; border-radius:9px; border:1px solid var(--line);
+    background:#0c1424; color:var(--text); font-size:15px; font-family:inherit;
+  }
+  input:focus{outline:none; border-color:var(--blue)}
+  .hint{font-size:12px; color:var(--muted); margin:4px 0 0}
+  button{
+    width:100%; margin-top:8px; padding:14px; border:0; border-radius:10px;
+    background:var(--blue); color:#06101f; font-size:16px; font-weight:700; cursor:pointer;
+    font-family:inherit;
+  }
+  button:disabled{opacity:.6; cursor:default}
+  .note{font-size:13px; color:var(--muted); margin:16px 0 0}
+  .msg{display:none; border-radius:10px; padding:16px; margin-top:4px; font-size:15px}
+  .msg.ok{display:block; background:rgba(78,203,113,.12); border:1px solid rgba(78,203,113,.4); color:#bff0cf}
+  .msg.err{display:block; background:rgba(232,93,93,.12); border:1px solid rgba(232,93,93,.4); color:#f3c3c3}
+  .hp{position:absolute; left:-9999px; top:-9999px; width:1px; height:1px; overflow:hidden}
+  footer{border-top:1px solid var(--line); color:var(--muted); font-size:12.5px; text-align:center; padding:22px 20px 30px}
+  footer a{color:var(--blue); text-decoration:none}
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="brand">TAKE NOTES CAPITAL</div>
+    <h1>Stop receiving our mailings</h1>
+    <p class="lede">Enter the name and mailing address as they appear on the card you received. We will remove you from future mailings. One piece already in production may still reach you.</p>
+
+    <div class="card">
+      <form id="optoutForm" novalidate>
+        <div class="field">
+          <label for="full_name">Full name</label>
+          <input type="text" id="full_name" name="full_name" autocomplete="name" required>
+        </div>
+        <div class="field">
+          <label for="street">Mailing address</label>
+          <input type="text" id="street" name="street" placeholder="Street address" autocomplete="address-line1" required>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label for="city">City</label>
+            <input type="text" id="city" name="city" autocomplete="address-level2">
+          </div>
+          <div class="field" style="max-width:90px">
+            <label for="state">State</label>
+            <input type="text" id="state" name="state" autocomplete="address-level1" maxlength="2">
+          </div>
+          <div class="field" style="max-width:120px">
+            <label for="zip">ZIP</label>
+            <input type="text" id="zip" name="zip" autocomplete="postal-code" inputmode="numeric" required>
+          </div>
+        </div>
+        <div class="field">
+          <label for="email">Email (optional)</label>
+          <input type="email" id="email" name="email" autocomplete="email">
+          <p class="hint">Only used to confirm and match your request. Leave blank if you prefer.</p>
+        </div>
+        <!-- bot trap: humans leave this empty -->
+        <div class="hp" aria-hidden="true"><label>Do not fill<input type="text" name="_hp" tabindex="-1" autocomplete="off"></label></div>
+        <button type="submit" id="submitBtn">Remove me from mailings</button>
+      </form>
+      <div class="msg ok" id="okMsg">You are removed. We have logged your request and you will not receive future mailings. Allow up to one piece already in production.</div>
+      <div class="msg err" id="errMsg">Something went wrong. Please email <a href="mailto:partners@takenotescapital.com">partners@takenotescapital.com</a> with the name and address on the card, and we will remove you.</div>
+      <p class="note">This removes physical mail only. This is educational information, not an offer or solicitation to invest and not investment advice.</p>
+    </div>
+  </main>
+
+  <footer>
+    Take Notes Capital · 30 N Gould St Ste R, Sheridan, WY 82801 · <a href="https://takenotescapital.com">takenotescapital.com</a>
+  </footer>
+
+<script>
+  (function(){
+    var started = Date.now();
+    var form = document.getElementById('optoutForm');
+    var btn  = document.getElementById('submitBtn');
+    var ok   = document.getElementById('okMsg');
+    var err  = document.getElementById('errMsg');
+
+    form.addEventListener('submit', function(e){
+      e.preventDefault();
+      ok.classList.remove('ok'); err.classList.remove('err');
+      var fd = new FormData(form);
+      var payload = {
+        _form: 'mailOptout',
+        _hp: fd.get('_hp') || '',
+        _elapsed: Date.now() - started,
+        source: 'postcard',
+        full_name: (fd.get('full_name')||'').trim(),
+        street: (fd.get('street')||'').trim(),
+        city: (fd.get('city')||'').trim(),
+        state: (fd.get('state')||'').trim(),
+        zip: (fd.get('zip')||'').trim(),
+        email: (fd.get('email')||'').trim()
+      };
+      // require at least a street or ZIP so an empty submit does nothing
+      if (!payload.street && !payload.zip && !payload.email) { err.classList.add('err'); return; }
+
+      btn.disabled = true; btn.textContent = 'Removing...';
+      fetch('/.netlify/functions/intake', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(function(r){
+        if (r.ok) { form.style.display = 'none'; ok.classList.add('ok'); }
+        else { btn.disabled = false; btn.textContent = 'Remove me from mailings'; err.classList.add('err'); }
+      }).catch(function(){
+        btn.disabled = false; btn.textContent = 'Remove me from mailings'; err.classList.add('err');
+      });
+    });
+  })();
+</script>
+</body>
+</html>
