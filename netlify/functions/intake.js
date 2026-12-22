@@ -241,7 +241,9 @@ async function handleLanding(data){
   if (LANDING_INVESTING_WITH[page]) payload.customFields.push({ id: FIELD_IDS.investing_with, field_value: LANDING_INVESTING_WITH[page] });
   const notes = [ data.qualifier ? `Landing (${page}) qualifier: ${data.qualifier}` : '', utmNote(data) ].filter(Boolean).join('\n');
   if (notes) payload.customFields.push({ id: FIELD_IDS.deal_notes, field_value: notes });
-  return submit(payload, [`source-landing-${page}`, 'landing-lead'], data);
+  // Postcard scan tracking: a sanitized ?src= (e.g. pc1-qr / pc-typed) -> filterable source tag.
+  const srcTag = String(data.src||'').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,40);
+  return submit(payload, [`source-landing-${page}`, 'landing-lead', ...(srcTag ? ['src-'+srcTag] : [])], data);
 }
 
 async function handleBuyBox(data){

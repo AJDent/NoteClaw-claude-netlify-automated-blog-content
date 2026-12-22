@@ -4,3 +4,7 @@
 
 # Postcard opt-out (printed on cards as takenotescapital.com/optout) -> serve the capture page, keep the clean URL
 /optout /optout.html 200
+
+# Postcard guide CTA (printed typed fallback = takenotescapital.com/guide; QR encodes /guide?src=pcN-qr).
+# 200 rewrite keeps the browser URL + its query, so the landing's client JS can read ?src for QR-vs-typed tracking.
+/guide /landing/sdira.html 200

@@ -247,7 +247,7 @@
 <section id="get-guide" class="bg-black">
   <div class="container-sm text-center">
     <div class="eyebrow">Send Me the Guide</div>
-    <h2 class="h2">Get the free SDIRA Note Investor Guide.</h2>
+    <h2 class="h2">Get the free guide: 7 Ways to Earn Passive Income with Mortgage Notes.</h2>
     <div class="divider divider-center"></div>
     <p class="lede mx-auto">Enter your info and the guide lands in your inbox in the next few minutes. No spam. Just the ebook, plus the occasional deal worth knowing about.</p>
 
@@ -393,6 +393,11 @@
     if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
     var fd = new FormData(form);
     var qualifier = fd.get('accountType') || fd.get('planType') || fd.get('capitalRange') || '';
+    // Postcard scan tracking: QR carries ?src=pcN-qr in its encoded URL; a typed bare /guide
+    // defaults to pc-typed. Also forward any utm_* so the lead note records the campaign.
+    var qp = new URLSearchParams(location.search);
+    var src = (qp.get('src') || '').trim();
+    if (!src && /^\/guide/.test(location.pathname)) src = 'pc-typed';
     var payload = {
       _form: 'landing',
       page: 'sdira',
@@ -401,6 +406,10 @@
       email:      fd.get('email')     || '',
       phone:      fd.get('phone')     || '',
       qualifier:  qualifier,
+      src:        src,
+      utm_source: qp.get('utm_source') || '',
+      utm_medium: qp.get('utm_medium') || '',
+      utm_campaign: qp.get('utm_campaign') || '',
       sms_consent: fd.get('sms_consent') ? 'yes' : 'no'
     };
     fetch('/.netlify/functions/intake', {
