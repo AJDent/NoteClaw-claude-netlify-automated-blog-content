@@ -51,6 +51,9 @@ const BLOG_AVATAR_TAG = {
   'Private Capital / Cash Investor':'avatar-private', 'Just Learning About Note Investing':'avatar-learning'
 };
 const LANDING_INVESTING_WITH = { 'sdira':'Self-Directed IRA (SDIRA)', '401k':'401(k) / Solo 401(k)', 'private':'Cash / Savings' };
+// Landing page -> avatar tag, so an opt-in enrolls in the matching GHL delivery workflow.
+// Confirmed 2026-12-26: "Deliver SDIRA Guide" fires on avatar-sdira; "Deliver Passive 7 Ways" on avatar-private.
+const LANDING_AVATAR_TAG = { 'sdira':'avatar-sdira', '401k':'avatar-401k', 'private':'avatar-private' };
 
 // Homepage lane (selector/calculator) -> canonical lane tag
 const LANE_TAG = { retiree:'lane-retiree', income:'lane-income', operator:'lane-operator' };
@@ -243,7 +246,8 @@ async function handleLanding(data){
   if (notes) payload.customFields.push({ id: FIELD_IDS.deal_notes, field_value: notes });
   // Postcard scan tracking: a sanitized ?src= (e.g. pc1-qr / pc-typed) -> filterable source tag.
   const srcTag = String(data.src||'').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,40);
-  return submit(payload, [`source-landing-${page}`, 'landing-lead', ...(srcTag ? ['src-'+srcTag] : [])], data);
+  const avatarTag = LANDING_AVATAR_TAG[page];
+  return submit(payload, [`source-landing-${page}`, 'landing-lead', ...(avatarTag ? [avatarTag] : []), ...(srcTag ? ['src-'+srcTag] : [])], data);
 }
 
 async function handleBuyBox(data){
