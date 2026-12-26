@@ -117,6 +117,11 @@ async function notifyDiscord(id, payload, tags){
 // Tags are always added via the dedicated /tags endpoint so they ACCUMULATE. Fail CLOSED: a failed
 // lookup never degrades into a blind overwrite.
 async function submit(payload, tags, data){
+  // Strip any caller-supplied tag that impersonates a server-controlled one. Some handlers pass
+  // client-provided source tags (e.g. the blog form's source_tags); never let one inject a consent
+  // or lead-temperature tag. submit() is the ONLY writer of those, under the gated conditions below.
+  const RESERVED_TAG = /^(sms-consent-|hot$|warm$|cold$)/i;
+  tags = (Array.isArray(tags) ? tags : []).filter(t => typeof t === 'string' && !RESERVED_TAG.test(t.trim()));
   // Mirror the lead-temperature field as a hot/warm/cold tag (additive) so workflows can trigger on it.
   const tf = (payload.customFields || []).find(f => f.id === FIELD_IDS.lead_temperature);
   const tempTag = tf && { Hot:'hot', Warm:'warm', Cold:'cold' }[tf.field_value];
@@ -165,9 +170,10 @@ async function submit(payload, tags, data){
     return { ok: true, status: 200, json: async () => ({ contact: { id } }), text: async () => '' };
   }
 
-  // NEW (or lookup failed): create. Consent note is applied here only (a brand-new self-identified contact).
+  // NEW (or lookup failed): create. Append the consent NOTE to the new contact's payload, but do NOT add
+  // the 'sms-consent-yes' TAG yet -- only after a confirmed successful create, so a create that turns out
+  // to be a duplicate can never stamp verified consent onto a pre-existing record.
   if (wantsConsent) {
-    tags = Array.from(new Set([...(tags || []), 'sms-consent-yes']));
     const via = data._src || data._form || payload.source || 'website';
     const ip  = data._ip ? ` from IP ${data._ip}` : '';
     const line = `SMS/calls consent: YES at ${new Date().toISOString()}${ip} for phone ${consentPhone} via ${via} (opt-in checkbox, not pre-checked; consent language versioned in site Terms).`;
@@ -178,15 +184,22 @@ async function submit(payload, tags, data){
   }
   const r = await fetch(GHL_BASE + '/contacts/', { method:'POST', headers: GHL_HEADERS, body: JSON.stringify(payload) });
   if (!r.ok) {
-    // Create failed. If the contact now exists (a race after our lookup), fail closed: add tags, do NOT
-    // overwrite. If it genuinely still doesn't exist, surface the error so a real new lead isn't dropped.
+    // Create failed. If the contact now exists (a race, or our lookup had failed), fail closed: add our
+    // tags but NEVER verified consent (pending only), and never overwrite. Otherwise return a generic
+    // error -- never surface the upstream GHL body (no error oracle, no contact-existence oracle).
     let now = null;
     try { const lr2 = await fetch(GHL_BASE + '/contacts/search/duplicate?locationId=' + encodeURIComponent(GHL_LOCATION_ID) + '&email=' + encodeURIComponent(payload.email || ''), { headers: GHL_HEADERS }); if (lr2.ok) { const d2 = await lr2.json().catch(() => null); now = d2 && d2.contact; } } catch (e) {}
-    if (now && now.id) { await addTags(now.id); return { ok: true, status: 200, json: async () => ({ contact: { id: now.id } }), text: async () => '' }; }
-    return r; // genuine failure -> surface to the router
+    if (now && now.id) {
+      if (wantsConsent) tags = Array.from(new Set([...(tags || []), 'sms-consent-pending']));
+      await addTags(now.id);
+      return { ok: true, status: 200, json: async () => ({ contact: { id: now.id } }), text: async () => '' };
+    }
+    return { ok: false, status: 502, json: async () => ({}), text: async () => 'Submission could not be completed.' };
   }
   let id = null;
   try { const d = await r.json(); id = d && (d.contact ? d.contact.id : d.id); } catch (e) {}
+  // Verified consent applies ONLY here: a confirmed brand-new contact self-identifying with its own phone.
+  if (wantsConsent && id) tags = Array.from(new Set([...(tags || []), 'sms-consent-yes']));
   await addTags(id);
   if (id && tempTag === 'hot') await notifyDiscord(id, payload, tags);
   return { ok: true, status: 200, json: async () => ({ contact: { id } }), text: async () => '' };
@@ -264,7 +277,10 @@ async function handleVideo(data){
 async function handleBlog(data){
   const email = (data.email || '').trim().toLowerCase();
   if (!email) return { ok: true, json: async () => ({ contact: { id: null } }) }; // stray comment, no junk contact
-  const srcTags = Array.isArray(data.source_tags) ? data.source_tags : [];
+  // source_tags is fully client-controlled (blog.js passes data.tags through). Constrain to slug shape
+  // and cap the count; submit() additionally strips any reserved (consent / temperature) tag.
+  const srcTags = (Array.isArray(data.source_tags) ? data.source_tags : [])
+    .filter(t => typeof t === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/.test(t)).slice(0, 10);
   const avatarTag = BLOG_AVATAR_TAG[data.investor_type];
   const tags = Array.from(new Set(['source-blog', 'blog-lead', ...srcTags, ...(avatarTag ? [avatarTag] : [])]));
   const payload = {
@@ -366,8 +382,8 @@ exports.handler = async (event) => {
       // Do not expose the GHL contact id to an unauthenticated caller (no existence oracle).
       return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ success: true }) };
     } else {
-      const errorText = await resp.text();
-      return { statusCode: resp.status, body: JSON.stringify({ error: errorText }) };
+      // Never echo the upstream GHL body to an unauthenticated caller: uniform, generic failure only.
+      return { statusCode: 502, body: JSON.stringify({ error: 'Submission could not be completed. Please try again.' }) };
     }
   } catch (err) {
     return { statusCode: 500, body: JSON.stringify({ error: 'Internal server error' }) };
