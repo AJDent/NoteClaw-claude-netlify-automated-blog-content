@@ -15,6 +15,7 @@ const FIELD_IDS = {
   note_type_interest: 'BReVlQeBPBGyIemAYyD8',
   lien_position:      'WmIwBeFqDCtgVVIk49Qb',
   target_state:       '5AtOBCG5D48tPMPVqDAV',
+  target_states:      'Pkw0xByORcxDi6Skd3fC',
   decision_speed:     'lGuYsUdaLx1gSV4Rsxwl',
   max_ltv:            'loRbnFa67biv3fxegt4i',
   numbers_link:       'uKqvJ8w1qEbDaUVw9KJc'
@@ -38,10 +39,6 @@ const INVESTMENT_RANGE_MAP = {
 const LIEN_MAP = { 'senior_1st': '1st', 'junior_2nd': '2nd', 'unsecured': 'Other' };
 const DECISION_SPEED_MAP = { '24_48_hours': '24-48 hours', 'within_a_week': 'Within a week', 'flexible': 'Flexible' };
 const MAX_LTV_MAP = { 'under_50':'Under 50%', '50_65':'50-65%', '65_75':'65-75%', '75_85':'75-85%', '85_plus':'85%+', 'no_preference':'No Preference' };
-const BUYBOX_INVESTMENT_MAP = {
-  'under_5k':'< $5,000', '5k_10k':'$5,000 - $10,000', '10k_25k':'$10,000 - $25,000', '25k_50k':'$25,000 - $50,000',
-  '50k_100k':'$50,000 - $100,000', '100k_250k':'$100,000 - $250,000', '250k_500k':'$250,000 - $500,000', 'over_500k':'> $500,000'
-};
 const BLOG_INVESTOR_TYPE_MAP = {
   'Self-Directed IRA Holder':'Self-Directed IRA (SDIRA)', '401(k) / Solo 401(k) Holder':'401(k) / Solo 401(k)',
   'Private Capital / Cash Investor':'Cash / Savings', 'Just Learning About Note Investing':'Not sure yet'
@@ -111,19 +108,65 @@ async function notifyDiscord(id, payload, tags){
   } catch (e) {}
 }
 
-// Upsert by email (merges fields into the existing contact), THEN add tags via the dedicated
-// endpoint so tags ACCUMULATE. GHL's upsert overwrites a tags[] in the payload, so tags never
-// go in the upsert body -- they are added separately and additively.
+// AUTHORIZATION MODEL (the endpoint is public + unauthenticated):
+// A submission may CREATE a new contact, but it must never OVERWRITE an existing one's data just by
+// knowing the email (IDOR). So we look the email up first, then:
+//   - no match  -> create the contact (POST /contacts/) with everything.
+//   - a match   -> never clobber: fill only BLANK profile fields, write only custom fields that are
+//                  currently blank, add tags additively. (GHL PUT merges custom fields by id, verified.)
+// Tags are always added via the dedicated /tags endpoint so they ACCUMULATE. Fail CLOSED: a failed
+// lookup never degrades into a blind overwrite.
 async function submit(payload, tags, data){
-  // SMS/calls consent capture (TCPA proof-of-consent). On an affirmative opt-in, add a filterable
-  // tag so workflows gate SMS to consented contacts only, plus a server-stamped audit note
-  // (when / where / client IP) on the contact. Absence of the tag already means "do not text", so
-  // only YES is recorded: a decline leaves no tag and no note.
-  // Bind consent to a real phone number (>= 10 digits). This also structurally excludes the
-  // email-only forms (newsletter / calculator / blog / video collect no phone), so a stray or
-  // forged sms_consent can never stamp the tag onto an existing contact matched by email.
+  // Mirror the lead-temperature field as a hot/warm/cold tag (additive) so workflows can trigger on it.
+  const tf = (payload.customFields || []).find(f => f.id === FIELD_IDS.lead_temperature);
+  const tempTag = tf && { Hot:'hot', Warm:'warm', Cold:'cold' }[tf.field_value];
+  if (tempTag) tags = Array.from(new Set([...(tags || []), tempTag]));
+
+  // TCPA consent: bind to a real phone (>= 10 digits) submitted WITH this form. The email-only forms
+  // (newsletter / calculator / blog / video) collect no phone, so a stray/forged sms_consent can never
+  // stamp consent. The audit note is written only on a brand-new contact we create (below) -- never onto
+  // someone else's existing record via an unauthenticated submit.
   const consentPhone = String(payload.phone || data.phone || '').replace(/\D/g, '');
-  if (data && data.sms_consent === 'yes' && consentPhone.length >= 10) {
+  const wantsConsent = !!(data && data.sms_consent === 'yes' && consentPhone.length >= 10);
+
+  // Look the email up first (fail closed on error).
+  let existing = null, lookupOk = false;
+  try {
+    const lr = await fetch(GHL_BASE + '/contacts/search/duplicate?locationId=' + encodeURIComponent(GHL_LOCATION_ID) + '&email=' + encodeURIComponent(payload.email || ''), { headers: GHL_HEADERS });
+    if (lr.ok) { lookupOk = true; const ld = await lr.json().catch(() => null); existing = ld && ld.contact; }
+  } catch (e) {}
+
+  const addTags = async (id) => {
+    if (id && Array.isArray(tags) && tags.length) {
+      try { await fetch(GHL_BASE + '/contacts/' + encodeURIComponent(id) + '/tags', { method:'POST', headers: GHL_HEADERS, body: JSON.stringify({ tags }) }); } catch (e) {}
+    }
+  };
+
+  if (existing && existing.id) {
+    // EXISTING: never clobber. Fill blank profile fields only; write only blank custom fields.
+    const id = existing.id;
+    const filled = new Set((existing.customFields || []).filter(f => f.value != null && String(f.value).trim() !== '').map(f => f.id));
+    const safeCF = (payload.customFields || []).filter(f => !filled.has(f.id));
+    const upd = {};
+    if (safeCF.length) upd.customFields = safeCF;
+    // Fill a blank NAME only. Never set phone from an unauthenticated submit: an attacker could inject
+    // their own number onto someone else's record (a contact-channel / false-consent vector).
+    if (!existing.firstName && payload.firstName) upd.firstName = payload.firstName;
+    if (!existing.lastName  && payload.lastName)  upd.lastName  = payload.lastName;
+    if (Object.keys(upd).length) {
+      try { await fetch(GHL_BASE + '/contacts/' + encodeURIComponent(id), { method:'PUT', headers: GHL_HEADERS, body: JSON.stringify(upd) }); } catch (e) {}
+    }
+    // Consent is NOT applied to an existing record from an unauthenticated submit. Mark it PENDING for
+    // staff to verify (double opt-in). SMS workflows gate on 'sms-consent-yes', which only a brand-new
+    // contact self-identifying with its own phone can earn.
+    if (wantsConsent) tags = Array.from(new Set([...(tags || []), 'sms-consent-pending']));
+    await addTags(id);
+    if (tempTag === 'hot') await notifyDiscord(id, payload, tags);
+    return { ok: true, status: 200, json: async () => ({ contact: { id } }), text: async () => '' };
+  }
+
+  // NEW (or lookup failed): create. Consent note is applied here only (a brand-new self-identified contact).
+  if (wantsConsent) {
     tags = Array.from(new Set([...(tags || []), 'sms-consent-yes']));
     const via = data._src || data._form || payload.source || 'website';
     const ip  = data._ip ? ` from IP ${data._ip}` : '';
@@ -133,17 +176,18 @@ async function submit(payload, tags, data){
     if (dn) dn.field_value = [dn.field_value, line].filter(Boolean).join('\n');
     else payload.customFields.push({ id: FIELD_IDS.deal_notes, field_value: line });
   }
-  // Mirror the lead-temperature field as a hot/warm/cold tag so workflows can trigger on it.
-  const tf = (payload.customFields || []).find(f => f.id === FIELD_IDS.lead_temperature);
-  const tempTag = tf && { Hot:'hot', Warm:'warm', Cold:'cold' }[tf.field_value];
-  if (tempTag) tags = Array.from(new Set([...(tags || []), tempTag]));
-  const r = await fetch(GHL_BASE + '/contacts/upsert', { method:'POST', headers: GHL_HEADERS, body: JSON.stringify(payload) });
-  if (!r.ok) return r; // surface the GHL error to the router
-  let id = null;
-  try { const d = await r.json(); id = d && d.contact && d.contact.id; } catch (e) {}
-  if (id && Array.isArray(tags) && tags.length) {
-    try { await fetch(GHL_BASE + '/contacts/' + encodeURIComponent(id) + '/tags', { method:'POST', headers: GHL_HEADERS, body: JSON.stringify({ tags }) }); } catch (e) {}
+  const r = await fetch(GHL_BASE + '/contacts/', { method:'POST', headers: GHL_HEADERS, body: JSON.stringify(payload) });
+  if (!r.ok) {
+    // Create failed. If the contact now exists (a race after our lookup), fail closed: add tags, do NOT
+    // overwrite. If it genuinely still doesn't exist, surface the error so a real new lead isn't dropped.
+    let now = null;
+    try { const lr2 = await fetch(GHL_BASE + '/contacts/search/duplicate?locationId=' + encodeURIComponent(GHL_LOCATION_ID) + '&email=' + encodeURIComponent(payload.email || ''), { headers: GHL_HEADERS }); if (lr2.ok) { const d2 = await lr2.json().catch(() => null); now = d2 && d2.contact; } } catch (e) {}
+    if (now && now.id) { await addTags(now.id); return { ok: true, status: 200, json: async () => ({ contact: { id: now.id } }), text: async () => '' }; }
+    return r; // genuine failure -> surface to the router
   }
+  let id = null;
+  try { const d = await r.json(); id = d && (d.contact ? d.contact.id : d.id); } catch (e) {}
+  await addTags(id);
   if (id && tempTag === 'hot') await notifyDiscord(id, payload, tags);
   return { ok: true, status: 200, json: async () => ({ contact: { id } }), text: async () => '' };
 }
@@ -254,11 +298,10 @@ async function handleBuyBox(data){
   const lienValue = liens.length ? (LIEN_MAP[liens[0]] || liens[0]) : '';
   const states = data.target_states || [];
   const isNationwide = states.includes('nationwide');
-  let targetStateValue = '';
-  if (isNationwide) targetStateValue = 'Other';
-  else if (states.length === 1) targetStateValue = states[0];
-  else if (states.length > 0) targetStateValue = 'Other';
-  const investValue = BUYBOX_INVESTMENT_MAP[data.investment_amount || ''] || '';
+  // Full list for the multi-select Target States field (filterable: "Target States contains OH").
+  // Every state the buyer picked is kept; nothing collapses to "Other".
+  const stateVals = states.map(s => s === 'nationwide' ? 'Nationwide' : String(s).toUpperCase()).filter(Boolean);
+  const investValue = INVESTMENT_RANGE_MAP[data.investment_amount || ''] || '';
   const decisionSpeedValue = DECISION_SPEED_MAP[data.decision_speed] || '';
   const maxLtvValue = MAX_LTV_MAP[data.max_ltv] || '';
 
@@ -266,7 +309,7 @@ async function handleBuyBox(data){
   if (assets.length) bb.push('Asset Types: ' + assets.map(a => a === 'non_performing' ? 'Non-Performing' : 'Performing').join(', '));
   if (liens.length)  bb.push('Lien Positions: ' + liens.map(l => l === 'senior_1st' ? 'Senior (1st)' : l === 'junior_2nd' ? 'Junior (2nd)' : 'Unsecured').join(', '));
   if (isNationwide)  bb.push('Target States: NATIONWIDE'); else if (states.length) bb.push('Target States: ' + states.join(', '));
-  if (investValue)   bb.push('Investment Per Deal: ' + investValue);
+  if (investValue || data.investment_amount) bb.push('Investment Per Deal: ' + (investValue || data.investment_amount));
   if (decisionSpeedValue) bb.push('Decision Speed: ' + decisionSpeedValue);
   if (maxLtvValue)   bb.push('Max LTV: ' + maxLtvValue);
   if (data.preferences) bb.push('Additional Preferences: ' + data.preferences);
@@ -279,7 +322,7 @@ async function handleBuyBox(data){
   };
   if (noteType)           payload.customFields.push({ id: FIELD_IDS.note_type_interest, field_value: noteType });
   if (lienValue)          payload.customFields.push({ id: FIELD_IDS.lien_position,      field_value: lienValue });
-  if (targetStateValue)   payload.customFields.push({ id: FIELD_IDS.target_state,       field_value: targetStateValue });
+  if (stateVals.length)   payload.customFields.push({ id: FIELD_IDS.target_states,      field_value: stateVals });
   if (investValue)        payload.customFields.push({ id: FIELD_IDS.investment_range,   field_value: investValue });
   if (data.preferences)   payload.customFields.push({ id: FIELD_IDS.deal_notes,         field_value: data.preferences });
   if (decisionSpeedValue) payload.customFields.push({ id: FIELD_IDS.decision_speed,     field_value: decisionSpeedValue });
@@ -320,8 +363,8 @@ exports.handler = async (event) => {
       default:            resp = await handleIntake(data);
     }
     if (resp.ok) {
-      const result = await resp.json();
-      return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ success: true, contactId: result.contact?.id }) };
+      // Do not expose the GHL contact id to an unauthenticated caller (no existence oracle).
+      return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ success: true }) };
     } else {
       const errorText = await resp.text();
       return { statusCode: resp.status, body: JSON.stringify({ error: errorText }) };
